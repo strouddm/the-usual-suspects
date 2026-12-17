@@ -1,0 +1,17 @@
+***The Usual Suspects: Testing Whether Substance Use, Depression, and Treatment Access Explain the Veteran Suicide Gap***
+
+Team: Ken Isaka, Gabriel Brighty, David Stroud
+
+Veterans die by suicide at approximately 1.5 times the rate of the general population \[1\].  Conventional explanations for this gap tend to focus on substance use disorder, depression, and poor access to mental health treatment as key risk factors.  However, evidence suggests these factors are not substantially different between veterans and non-veterans after adjusting for demographics \[2\].  Our research aims to answer the following question:  *Does the association between veteran status and suicidal ideation diminish after controlling for commonly cited risk factors like substance use disorder, major depressive episodes, and mental health treatment access?*  Prior research using NSDUH data finds substance use amongst veterans is comparable to or lower than non-veterans after adjusting for demographics \[2\]\[3\].  If these factors fail to meaningfully reduce the association, then the implication is the gap is driven by experiences unique to military service – experiences that current national surveys don’t adequately cover.  This question is relevant to policy makers, the VA leadership, and public health researchers allocating resources for veteran suicide prevention.  
+
+To answer this question we will use the National Survey on Drug Use and Health (NSDUH).  This is a publicly available, long-running survey that tracks substance use, mental health, and other issues since 1971 \[4\]. It includes 58,633 respondents of which 2,355 report prior military service. Additionally, we will restrict the analysis to adults over 18\.  The unit of observation is the individual survey respondent.  The outcome variable (Y) is past-year suicidal ideation from the adult mental health section.  The primary variable of interest (X) is veteran status.  We will build a series of linear models beginning with veteran status and demographic controls (age, sex, race, education, marital status, employment status), and then sequentially add past-year depressive episodes, substance use disorder, and mental health treatment.  At each stage, we will capture how the coefficient on veteran status diminishes.  A persistent coefficient across stages would suggest commonly cited risk factors do not account for the gap in suicidal ideation between veterans and non-veterans.  
+
+Sources:
+
+\[1\] U.S. Department of Veterans Affairs. 2025 National Veteran Suicide Prevention Annual Report. [https://www.mentalhealth.va.gov/suicide\_prevention/data.asp](https://www.mentalhealth.va.gov/suicide_prevention/data.asp)
+
+\[2\] Prevalence of substance use disorder among US veterans: Results from a nationally representative sample. *Substance Use Disorders Among Veterans in a Nationally Representative Sample.*  [https://pubmed.ncbi.nlm.nih.gov/30573015/](https://pubmed.ncbi.nlm.nih.gov/30573015/)
+
+\[3\] Prevalence of Past Year Substance Use and Mental Illness by Veteran Status in a Nationally Representative Sample. [https://www.samhsa.gov/data/sites/default/files/NSDUH-DR-VeteranTrends-2016/NSDUH-DR-VeteranTrends-2016.htm](https://www.samhsa.gov/data/sites/default/files/NSDUH-DR-VeteranTrends-2016/NSDUH-DR-VeteranTrends-2016.htm)
+
+\[4\] [https://www.samhsa.gov/data/data-we-collect/nsduh-national-survey-drug-use-and-health/datafiles](https://www.samhsa.gov/data/data-we-collect/nsduh-national-survey-drug-use-and-health/datafiles)

@@ -1,0 +1,178 @@
+---
+title: "Exploratory Data Analysis"
+output:
+  pdf_document: default
+  html_document: default
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+
+df_raw <- readRDS("../data/clean/nsduh_confirm.rds")
+str(df)
+names(df)
+```
+
+## Analyze the Outcome Variable
+
+We're looking at the shape and proportion of the outcome variable.
+
+```{r}
+# Histogram
+ggplot(df, aes(x = df$KSSLR6MAX)) + 
+  geom_histogram(binwidth = 1, fill = "lightblue", color = "black") +
+  labs(title = "Count of Respondents", x = "Psychological Distress Score 0 to 24",
+       y = "Frequency")
+
+# Summary Statistics
+summary(df$KSSLR6MAX)
+
+# Standard Deviation
+sd(df$KSSLR6MAX)
+
+# Percentage of total respondents who put 0
+sum(df$KSSLR6MAX == 0) / nrow(df)
+```
+
+The outcome variable of psychological distress between 0 and 24 (higher
+is more distressed).\
+The variable has a mean of 6.452 and \~22% of respondents scored zero.
+The right skew makes intuitive sense.
+
+## Predictor Features
+
+We looked at the distribution of each predictor to confirm adequate
+sample sizes across all levels.
+
+```{r}
+vars <- setdiff(names(df), c("KSSLR6MAX", "ANALWT2_C", "VESTR_C", "VEREP"))
+
+freq_table <- lapply(vars, function(v) {
+  tab <- table(df[[v]])
+  data.frame(
+    Variable = v,
+    Level = names(tab),
+    n = as.integer(tab),
+    Percent = round(as.numeric(tab) / sum(tab) * 100, 2)
+  )
+}) %>% bind_rows()
+
+kable(freq_table, caption = "Predictor Distributions")
+```
+
+There were a few small samples in race and the lower education levels,
+but since these are control variables and not explanatory targets, we
+did not make any adjustments.
+
+## Compare Outcome Between Veterans and Non-Veterans (Baseline)
+
+We are going to explore the unadjusted difference in the outcome
+variable (K6) and the two groups. This is a straight comparison to
+determine if there is a difference and show the value of the controls.
+
+```{r}
+boxplot(KSSLR6MAX ~ veteran, data = df,
+        names = c("Non-Veterans", "Veterans"),
+        ylab = "K6 Score",
+        main = "K6 by Veteran Status")
+
+
+df %>%
+   group_by(veteran) %>%
+   summarise(n = n(),
+             mean = round(mean(KSSLR6MAX), 2),
+             median = median(KSSLR6MAX),
+             sd = round(sd(KSSLR6MAX), 2)) %>%
+   kable()
+```
+
+The results are interesting. Veterans report a lower unadjusted K6 score
+(mean 4.93) than non-veterans (6.53).\
+This likely represents selection effects since military enlistment
+requires a minimum education and baseline of health rather than a true
+absence of distress. The adjusted model will control for these
+demographic differences to isolate the veteran effect.
+
+## Compute Outcome Variable Against each Control Variable
+
+We want to determine if a control variable actually has a relationship
+with the outcome variable. If veterans are disproportionately male and
+older, then this could explain the lower unadjusted K6 seen in the
+baseline.
+
+```{r}
+
+control_vars <- c("female", "CATAG3", "NEWRACE2", "IRMARIT", "IRWRKSTAT18",
+                  "IRAMDEYR", "MHTRTPY2", "anySUD")
+
+invisible(lapply(control_vars, function(v) {
+  df %>%
+    group_by(.data[[v]]) %>% 
+    summarise(n = n(), mean_K6 = round(mean(KSSLR6MAX), 2)) %>%
+    mutate(Variable = v) %>%
+    kable() %>%
+    print()
+}))
+```
+
+Some interesting results. Depression, Treatment, and anySUD have the
+largest association with the outcome which makes sense. Additionally,
+males report a lower K6 compared to females and age has a clear downward
+trend as a person gets older.
+
+## Check for confounding with veteran status
+
+We want to determine whether or not veterans are different from
+non-veterans on the demographic data.
+
+```{r}
+
+confound_vars <- c("female", "CATAG3", "NEWRACE2", "IRMARIT", "IRWRKSTAT18",
+                  "IRAMDEYR", "MHTRTPY2", "anySUD")
+
+invisible(lapply(confound_vars, function(v) {
+    tab <- table(df$veteran, df[[v]])
+    pct <- round(prop.table(tab, margin = 1) * 100, 1)
+    cat("\n---", v, "---\n")
+    print(pct)
+}))
+
+```
+
+A few possible confounders.\
+- 84% of the veterans group are male compared to 42% of the
+nonveterans. - 54% of the veterans group are over 50 years old compared
+to only 21% of nonveterans. - 60% of the veterans group are married
+compared to 38% of nonveterans. - 72% of the veterans group are
+non-Hispanic White compared to 57% of nonveterans. - 46% of the veterans
+group are other/not in labor force compared to 29% of nonveterans. Of
+note, a veteran can retire with a pension after 20 years of service (50%
+of base pay) up to 30 years (100% of base pay)
+
+These demographic differences confirm that we need to make regression
+adjustments to isolate the veteran association with distress.
+
+## Conclusions
+
+-   The outcome variable is right skewed with a spike at zero, but not
+    overly unbalanced at any point making it reasonable for OLS.
+-   All of our predictors have adequate sample sizes. There are small
+    samples in race and education, but they are control variables and
+    not the focus of our analysis. Therefore, no adjustments are needed.
+-   Veterans report lower unadjusted K6 which is the opposite of what
+    the hypothesis might predict.
+-   Sex and age are the strongest demographic predictors of the
+    outcome.\
+-   Veterans in the group are overwhelmingly male and older which
+    confirms the unadjusted comparison is confounded by demographics.
+-   MDE, SUD, and treatment strongly predict the outcome but are
+    similarly distributed across veteran and nonveteran groups making
+    them not major sources of confounding.
+-   A regression adjustment is necessary to remove the sex and age
+    confounding and isolate veteran association with distress (outcome).

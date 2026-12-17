@@ -1,0 +1,120 @@
+---
+title: "Models"
+output: pdf_document
+---
+
+Load the cleaned data
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = file.path(rprojroot::find_rstudio_root_file(), "notebooks"))
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(dplyr)
+
+df <- readRDS("../data/clean/nsduh_confirm.rds")
+```
+
+Work below are two models, unadjusted and adjusted. the study package is used to factor in the weights and variables like ANALWT2 and VESTR. 
+
+Model 2 utilizes ANALWT2, VESTR, and VEREP, which fundamentally change the model from a classic OLS to a weighted least squares model. Normally, in OLS, each datapoint has equal weight in influencing the line of best fit. However, in WLS, ANALWT2 adjusts the weight of the datapoint to be representative of the actual US population. For example, if a respondent has an ANALWT2 weight of 5,000 (meaning they represent 5,000 people in the actual U.S. population), the algorithm treats them as if there are 5,000 identical copies of that person in the dataset. This means if young veterans were undersampled, the ones they did survey will have a very strong weight. The standard errors are also affected greatly, but it is more complicated because it deals with VESTR and VEREP. Because of the heavy weights for a few individuals, the standard errors increase, acknowledging the fact that the coefficients are determined from a few datapoints, increasing uncertainty. The cluster effect is determined with VEREP, VESTR, and ANALWT. It acknowledges that 100 people from from the same neighborhood may only be equivalent to 50 independent pieces of information. By passing the weights, strata, and clusters into the survey package, svyglm calculates what is called a Taylor Series Linearization to produce design-based standard errors. Almost universally, this makes your standard errors larger than a standard lm() model, making it harder to get a significant p-value. It forces you to be honest about the true information density of your data.
+```{r}
+# set up
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(dplyr)
+library(ggplot2)
+library(survey)   
+library(stargazer)
+
+# Load the EXPLORATION data
+# df 
+
+# Ensure factors are set
+df$veteran_factor <- factor(df$veteran, levels = c(0, 1), labels = c("Non-Veteran", "Veteran"))
+
+nsduh_design <- svydesign(
+  id = ~VEREP,           # The clusters
+  strata = ~VESTR_C,     # The geographic/demographic stratification
+  weights = ~ANALWT2_C,  # The sample weights correcting for oversampling
+  data = df,
+  nest = TRUE            # Indicates that clusters are nested within strata
+)
+
+# Model 1: Unadjusted
+model_1 <- svyglm(KSSLR6MAX ~ veteran_factor, design = nsduh_design)
+
+# Model 2: Veteran + demographics
+model_2 <- svyglm(KSSLR6MAX ~ veteran_factor + female + CATAG3 + NEWRACE2 + IREDUHIGHST2 +
+                  IRMARIT + IRWRKSTAT18, design = nsduh_design)
+
+# Model 3: Veteran + demographics + MDE
+model_3 <- svyglm(KSSLR6MAX ~ veteran_factor + female + CATAG3 + NEWRACE2 + IREDUHIGHST2 +
+                  IRMARIT + IRWRKSTAT18 + IRAMDEYR, design = nsduh_design)
+
+# Model 4: Veteran + demographics + MDE + anySUD
+model_4 <- svyglm(KSSLR6MAX ~ veteran_factor + female + CATAG3 + NEWRACE2 + IREDUHIGHST2 +
+                  IRMARIT + IRWRKSTAT18 + IRAMDEYR + anySUD, design = nsduh_design)
+
+# Model 5: Fully Adjusted Model (adds treatment)
+model_5 <- svyglm(KSSLR6MAX ~ veteran_factor + female + CATAG3 + NEWRACE2 + 
+                    IREDUHIGHST2 + IRMARIT + IRWRKSTAT18 + IRAMDEYR + anySUD + MHTRTPY2, 
+                  design = nsduh_design)
+
+
+stargazer(model_1, model_2, model_3, model_4, model_5, 
+          type = "text", 
+          title = "Table 2: Regression Results for K6 Psychological Distress",
+          dep.var.labels = c("K6 Distress Score (0-24)"),
+          covariate.labels = c("Veteran Status (Yes)", "Female", 
+                               "Age: 26-34", "Age: 35-49", "Age: 50+",
+                               "Major Depressive Episode", "Any SUD", "Received Treatment"),
+          omit = c("NEWRACE2", "IREDUHIGHST2", "IRMARIT", "IRWRKSTAT18"),
+          star.cutoffs = c(0.05, 0.01, 0.001))
+```
+
+LINEAR CONDITIONAL EXPECTATION PREDICTIONS VS RESIDUALS PLOT
+
+tests linear relationship of X and Y
+```{r}
+# Extract predictions and residuals from the survey model
+df <- df %>%
+  mutate(
+    model_5_predictions = predict(model_5, type = "response"),
+    model_5_residuals = residuals(model_5, type = "response")
+  )
+
+ggplot(df, aes(x = model_5_predictions, y = model_5_residuals)) +
+  geom_point(alpha = 0.2, color = "darkblue") +  
+  geom_hline(yintercept = 0, color = "red", linetype = "dashed", size = 1) +
+  stat_smooth(method = "loess", se = FALSE, color = "black", size = 1.2) +
+  labs(
+    title = "Appendix Figure 1: Residuals vs. Fitted Values",
+    subtitle = "Evaluating Linear Conditional Expectation (Adjusted Survey Model)",
+    x = "Predicted K6 Distress Score",
+    y = "Model Residuals"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+# Q-Q Plot using the residuals from model_5
+ggplot(df, aes(sample = model_5_residuals)) +
+  stat_qq(shape = 1, color = "black", alpha = 0.5) +  # shape = 1 creates open circles
+  stat_qq_line(color = "blue", linewidth = 1) +       # Solid blue line
+  labs(
+    title = "Normal Q-Q Plot",
+    subtitle = "Evaluating Normality of Errors for the Fully Adjusted Model",
+    x = "Theoretical Quantiles",
+    y = "Sample Quantiles"
+  ) +
+  theme_minimal()
+
+# Histogram of Model Residuals
+ggplot(df, aes(x = model_5_residuals)) +
+  geom_histogram(binwidth = 1, fill = "lightgray", color = "black") +
+  labs(
+    title = "Histogram of Model Residuals",
+    subtitle = "Notice the right-skew caused by the 0-24 K6 boundaries",
+    x = "Model Residuals",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```

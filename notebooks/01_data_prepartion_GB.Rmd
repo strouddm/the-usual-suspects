@@ -1,0 +1,221 @@
+---
+title: "Data Preparation"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = file.path(rprojroot::find_rstudio_root_file(), "notebooks"))
+```
+
+# Cleaning
+
+## Loading Data
+
+Load the complete 2024 NSDUH dataset.
+
+```{r load-data}
+load("../data/raw/NSDUH_2024.Rdata")
+df <- NSDUH_2024
+head(df)
+```
+
+## Select the Variables
+
+Select only the variables of interest for this project.
+
+```{r}
+library(dplyr)
+
+df <- df %>%
+    select(KSSLR6MAX, SERVICE, CATAG3, IRSEX, NEWRACE2, IREDUHIGHST2,
+    IRMARIT, IRWRKSTAT18, IRAMDEYR, IRPYUD5ALC, IRPYUD5MRJ,
+    IRPYUD5COC, IRPYUD5HER, IRPYUD5HAL, IRPYUD5INH, IRPYUD5MTH,
+    MHTRTPY2, ANALWT2_C, VESTR_C, VEREP)
+
+head(df)
+```
+
+## Filter to Adults
+
+Drop rows where the value is NA. The NSDUH doesn't ask people under 18 this question so there is no outcome variable.
+
+```{r}
+# Save the starting number of rows
+initial_n <- nrow(df)
+
+df <- df %>% filter(!is.na(KSSLR6MAX))
+
+cat("Removed", initial_n - nrow(df), "observations due to missing K6 scores (under 18).\n")
+```
+
+## Drop bad Veteran records
+
+Remove rows where the SERVICE code is 85, 97, 98, or 99. These are codes for bad data so we can't accurately classify these individuals.
+
+```{r}
+# Save the number of rows after the previous filter
+current_n <- nrow(df)
+
+# Apply the filter
+df <- df %>% filter(!SERVICE %in% c(85, 97, 98, 99))
+
+# Print the number of removed observations
+cat("Removed", current_n - nrow(df), "observations due to invalid SERVICE codes.\n")
+```
+
+## Check for Missing values
+
+Should expect all 0's to confirm
+
+```{r}
+sapply(df, function(x) sum(is.na(x)))
+```
+
+# Transformation
+
+## Recode Service
+
+Recode the SERVICE code into a binary value (1/0) with 1 being a Veteran.
+
+```{r}
+df <- df %>% 
+    mutate(veteran = if_else(SERVICE == 1, 1L, 0L))
+```
+
+## Recode Sex
+
+Recode the IRSEX code into a binary value (1/0) with 1 being Female.
+
+```{r}
+df <- df %>% 
+    mutate(female  = if_else(IRSEX == 2, 1L, 0L))
+```
+
+## Build Any Substance Variable
+
+The NSDUH codes different columns for whether a respondent had a substance use disorder (SUD) across 7 substances. Each is coded either yes (1) or no (0). We build a single variable to answer whether or not this individual had SUD in the past year, yes (1) or no(0).
+
+```{r}
+sud_vars <- c("IRPYUD5ALC", "IRPYUD5MRJ", "IRPYUD5COC", "IRPYUD5HER",
+              "IRPYUD5HAL", "IRPYUD5INH", "IRPYUD5MTH")
+
+df <- df %>%
+  mutate(anySUD = as.integer(rowSums(across(all_of(sud_vars))) > 0))
+
+head(df, 20)
+```
+
+## Drop Redundant columns
+
+We can now drop the original source columns after recoding SERVICE and IRSEX and creating anySUD.
+
+```{r}
+df <- df %>%
+  select(-SERVICE, -IRSEX,
+         -IRPYUD5ALC, -IRPYUD5MRJ, -IRPYUD5COC, -IRPYUD5HER,
+         -IRPYUD5HAL, -IRPYUD5INH, -IRPYUD5MTH)
+
+head(df)
+```
+
+## Convert Categorical variables to factors
+
+Several of the columns in our data are numerically coded categories. Most of these are demographic details (race, marital status, age group, etc). We convert these to factors so R will treat them as categorical and automatically create dummy variables during regression.
+
+```{r}
+
+df <- df %>%
+  mutate(
+    CATAG3       = factor(CATAG3),
+    NEWRACE2     = factor(NEWRACE2),
+    IREDUHIGHST2 = relevel(factor(IREDUHIGHST2), ref = "8"),
+    IRMARIT      = factor(IRMARIT),
+    IRWRKSTAT18  = factor(IRWRKSTAT18)
+  )
+
+```
+
+### Data Review
+
+Review the data as a sanity check.
+
+```{r}
+# Sample Size
+cat("Sample Size (n) = ", nrow(df), "\n")
+
+# Veteran Breakdown
+cat("\n=== veteran (expect 0/1) ===")
+print(table(df$veteran))
+
+# Outcome distribution should expect values between 0 and 24
+cat("\n=== KSSLR6MAX (expect value 0 to 24) ===\n")
+print(summary(df$KSSLR6MAX))
+print(table(df$KSSLR6MAX))
+
+# IRAMDEYR Binary Breakdown
+cat("\n=== IRAMDEYR (expect 0/1) ===")
+print(table(df$IRAMDEYR, useNA = "always"))
+
+# MHTRTPY2 Binary Check
+cat("\n=== MHTRTPY2 (expect 0/1) ===")
+print(table(df$MHTRTPY2, useNA = "always"))
+
+# SUD Binary Check
+cat("\n=== SUD vars spot check ===")
+print(table(df$anySUD, useNA = "always"))
+```
+
+### Save the cleaned dataset
+
+```{r}
+dir.create("../data/clean", showWarnings = FALSE, recursive = TRUE)
+saveRDS(df, "../data/clean/analysis_GB.rds")
+```
+
+```{r echo=FALSE}
+
+# User Friendly Table for Review
+knitr::kable(head(df, 10),
+            col.names = c("K6", "Age", "Race", "Edu", "Marit", "Work",
+                           "MDE", "Trt", "Demo_sf", "Vestr_c", "Verep", "Vet", "Sex", "SUD"))
+
+# Column Legend
+# K6 — Kessler-6 psychological distress score (0–24, higher = more distress). Our outcome variable.
+# Age — Age category (2 = 18–25, 3 = 26–34, 4 = 35–49, 5 = 50+)
+# Race — Race/Hispanicity (1 = Non-Hispanic White, 2 = Non-Hispanic Black, 3 = Native American, 4 = Native Hawaiian/Pacific Islander, 5 = Asian, 6 = Multiracial, 7 = Hispanic)
+# Edu — Highest education completed (NSDUH's 11-level scale; higher = more education)
+# Marit — Marital status (1 = Married, 2 = Widowed, 3 = Divorced/Separated, 4 = Never married)
+# Work — Employment status (1 = Full-time, 2 = Part-time, 3 = Unemployed, 4 = Other/not in labor force)
+# MDE — Past-year major depressive episode (1 = Yes, 0 = No)
+# Trt — Received mental health treatment in past year (1 = Yes, 0 = No)
+# Demo_sf — Analysis weight (Scaling factor that corrects for demographic issues)
+# Vestr_c — Variance stratum (identifies which stratum a respondent belongs to)
+# Verep - Variance Primary Sampling Unit (dentifies which primary sampling unit (cluster) within that stratum)
+# Vet — Veteran status (1 = ever served, 0 = never served)
+# Sex — 1 = Female, 0 = Male
+# SUD — Any past-year substance use disorder, composite of 7 DSM-5 categories (1 = Yes, 0 = No)
+
+```
+We split the data into a 30% exploration set (used for EDA and model building) and a 70% confirmation set (used only for final report metrics).
+
+```{r}
+# Set a seed for reproducibility. This ensures the exact same sequence of random numbers to select the data points will be generated.
+set.seed(2026) 
+
+# Calculate the number of rows for a 30% exploration set
+explore_size <- floor(0.30 * nrow(df))
+
+# Randomly sample row indices for the exploration set
+explore_indices <- sample(seq_len(nrow(df)), size = explore_size)
+
+# Create the two distinct datasets
+explore_df <- df[explore_indices, ]
+confirm_df <- df[-explore_indices, ]
+
+# Save them separately
+dir.create("../data/clean", showWarnings = FALSE, recursive = TRUE)
+saveRDS(explore_df, "../data/clean/nsduh_explore.rds")
+saveRDS(confirm_df, "../data/clean/nsduh_confirm.rds")
+```

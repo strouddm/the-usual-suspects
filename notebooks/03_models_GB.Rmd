@@ -1,0 +1,381 @@
+---
+title: "Models"
+output: pdf_document
+---
+
+Load the cleaned data
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = file.path(rprojroot::find_rstudio_root_file(), "notebooks"))
+knitr::opts_chunk$set(
+  echo    = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.pos = "H"
+)
+
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(sandwich)
+library(lmtest)
+library(stargazer)
+library(scales)
+library(survey)
+library(tinytex)
+```
+
+```{r load-data, echo=FALSE}
+# Load confirmation set — all modeling decisions were made on exploration set
+df_raw <- readRDS("../data/clean/nsduh_confirm.rds")
+
+# Column renaming for simplicity
+df <- df_raw %>% 
+  rename(
+    K6 = KSSLR6MAX,
+    Age = CATAG3,
+    Race = NEWRACE2,
+    Edu = IREDUHIGHST2,
+    Marit = IRMARIT,
+    Work = IRWRKSTAT18,
+    MDE = IRAMDEYR,
+    Trt = MHTRTPY2,
+    Demo_sf = ANALWT2_C,
+    Vestr_c = VESTR_C,
+    Verep = VEREP,
+    Vet = veteran,
+    Sex = female,
+    SUD = anySUD
+  )
+
+# Colors for graphs
+color_nonvet <- "#2166AC"
+color_vet <- "#D6604D"
+
+# Convenience objects
+n_total   <- nrow(df)
+n_vet     <- sum(df$Vet == 1)
+n_nonvet  <- sum(df$Vet == 0)
+
+wtd_mean <- function(x, w) sum(x * w, na.rm = TRUE) / sum(w, na.rm = TRUE)
+ 
+mean_k6_vet  <- wtd_mean(df$K6[df$Vet == 1],
+                    df$Demo_sf[df$Vet == 1])
+
+mean_k6_nonvet <- wtd_mean(df$K6[df$Vet == 0],
+                    df$Demo_sf[df$Vet == 0])
+
+pct_vet_male   <- mean(df$Sex[df$Vet == 1] == 0) * 100
+
+pct_vet_50plus <- mean(df$Age[df$Vet == 1] == 5) * 100
+```
+
+Work below are two models, unadjusted and adjusted. the study package is used to factor in the weights and variables like ANALWT2 and VESTR.
+
+Model 2 utilizes ANALWT2, VESTR, and VEREP, which fundamentally change the model from a classic OLS to a weighted least squares model. Normally, in OLS, each datapoint has equal weight in influencing the line of best fit. However, in WLS, ANALWT2 adjusts the weight of the datapoint to be representative of the actual US population. For example, if a respondent has an ANALWT2 weight of 5,000 (meaning they represent 5,000 people in the actual U.S. population), the algorithm treats them as if there are 5,000 identical copies of that person in the dataset. This means if young veterans were undersampled, the ones they did survey will have a very strong weight. The standard errors are also affected greatly, but it is more complicated because it deals with VESTR and VEREP. Because of the heavy weights for a few individuals, the standard errors increase, acknowledging the fact that the coefficients are determined from a few datapoints, increasing uncertainty. The cluster effect is determined with VEREP, VESTR, and ANALWT. It acknowledges that 100 people from from the same neighborhood may only be equivalent to 50 independent pieces of information. By passing the weights, strata, and clusters into the survey package, svyglm calculates what is called a Taylor Series Linearization to produce design-based standard errors. Almost universally, this makes your standard errors larger than a standard lm() model, making it harder to get a significant p-value. It forces you to be honest about the true information density of your data.
+
+```{r include=FALSE}
+
+df_veteran <- df %>% mutate(Vet = case_when(
+  Vet == 0 ~ "Non-Veteran",
+  Vet == 1 ~ "Veteran")) 
+
+# Recode age categories (Age: 2=18-25, 3=26-34, 4=35-49, 5=50+)
+df_age <- df_veteran %>% mutate(age_grp = case_when(
+  Age == 2 ~ "18-25",
+  Age == 3 ~ "26-34",
+  Age == 4 ~ "35-49",
+  Age == 5 ~ "50+",
+  TRUE ~ "Other"
+))
+
+# Sex: female (0=male,1=female)
+df_sex <- df_age %>% mutate(sex_label = ifelse(Sex == 1, "Female", "Male"))
+
+# Education (Edu): 8=High school, 9=Some college, 10=Associate, 11=College+
+df_edu <- df_sex %>% mutate(edu_label = case_when(
+  Edu %in% c(1,2,3,4,5,6,7) ~ "Less than HS",
+  Edu == 8 ~ "High school",
+  Edu == 9 ~ "Some college",
+  Edu == 10 ~ "Associate",
+  Edu == 11 ~ "Bachelor+",
+  TRUE ~ "Other"
+))
+
+df_marit <- df_edu %>% mutate(
+  marit_label = case_when(
+    Marit == 1 ~ "Married",
+    Marit == 2 ~ "Widowed",
+    Marit == 3 ~ "Divorced/Separated",
+    Marit == 4 ~ "Never married",
+    TRUE ~ "Other"
+  ))
+
+
+df_work <- df_marit %>% mutate(
+  work_label = case_when(
+    Work == 1 ~ "Employed full-time",
+    Work == 2 ~ "Employed part-time",
+    Work == 3 ~ "Unemployed",
+    Work == 4 ~ "Not in labor force",
+    TRUE ~ "Other"
+  ))
+
+df_summary <- df_work %>%
+  group_by(age_grp, Vet) %>%
+  summarise(mean_k6 = mean(K6, na.rm = TRUE),
+            n = n(),
+            .groups = "drop")
+```
+
+```{r fit-models}
+df_model <- df_work %>% 
+  mutate(
+    Vet = factor(Vet, levels = c("Non-Veteran", "Veteran")),
+    Age = relevel(factor(Age), ref = "2"),
+    Race = relevel(factor(Race), ref = "1"),
+    Edu = relevel(factor(Edu), ref = "8"),
+    Marit = relevel(factor(Marit), ref = "1"),
+    Work = relevel(factor(Work), ref = "1"))
+
+# Survey design
+nsduh_design <- svydesign(
+  ids = ~Verep,
+  strata = ~Vestr_c,
+  weights = ~Demo_sf,
+  data = df_model,
+  nest = TRUE
+)
+
+# Model 1: Veteran only
+model_1 <- svyglm(K6 ~ Vet,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 2: Veteran + demographics
+model_2 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 3: Veteran + demographics + MDE
+model_3 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work + MDE,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 4: Veteran + demographics + MDE + SUD
+model_4 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work + MDE + SUD,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 5: Veteran + demographics + MDE + SUD + Trt (Fully Adjusted Model)
+model_5 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work + MDE + SUD + Trt,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Extract robust standard errors for stargazer
+se <- function(m) sqrt(diag(vcov(m)))
+
+se1 <- se(model_1)
+se2 <- se(model_2)
+se3 <- se(model_3)
+se4 <- se(model_4)
+se5 <- se(model_5)
+
+# Pull veteran coefficient and robust 95% CI from each model
+vet_coef <- function(m) {
+  b  <- coef(m)["VetVeteran"]
+  s  <- sqrt(vcov(m)["VetVeteran", "VetVeteran"])
+  ci <- b + c(-1, 1) * 1.96 * s
+  p  <- 2 * pnorm(-abs(b / s))
+  c(b = unname(b), lo = ci[1], hi = ci[2], p = p)
+}
+
+vet_coef_1 <- vet_coef(model_1)
+vet_coef_2 <- vet_coef(model_2)
+vet_coef_3 <- vet_coef(model_3)
+vet_coef_4 <- vet_coef(model_4)
+vet_coef_5 <- vet_coef(model_5)
+
+```
+
+Stargazer table
+
+```{r, echo=FALSE}
+stargazer(
+  model_1, model_2, model_3, model_4, model_5,
+  se = list(se1, se2, se3, se4, se5),
+  type = "text",
+  header = FALSE,
+  title = "Regression Results for K6 Psychological Distress",
+  dep.var.labels = "K6 Distress Score (0–24)",
+  column.labels  = c("Unadjusted",
+                     "(1) + Demographics",
+                     "(2) + MDE",
+                     "(3) + SUD",
+                     "(4) + Full Model"),
+  omit = c("Race", "Edu"),
+  omit.labels  = c("Race fixed effects", "Education fixed effects"),
+  covariate.labels = c("Veteran", "Female",
+                "Age 26-34", "Age 35-49", "Age 50+",
+                "Widowed", "Divorced/Sep.", "Never married",
+                "Part-time employed", "Unemployed", "Not in labor force",
+                "Major Depressive Episode",
+                "Any Substance Use Disorder",
+                "Mental Health Treatment",
+                "Constant"),
+  omit.stat = c("f", "ser"),
+  add.lines = list(
+    c("Demographic controls", "No",  "Yes", "Yes", "Yes", "Yes"),
+    c("MDE control", "No",  "No", "Yes", "Yes", "Yes"),
+    c("SUD control", "No",  "No", "No", "Yes", "Yes"),
+    c("Treatment control", "No",  "No", "No", "No", "Yes")),
+  notes = "Design-based standard errors in parentheses. Survey design accounts for stratification (VESTR\\_C), clustering (VEREP), and person-level weights (ANALWT2\\_C).",
+  notes.align  = "l",
+  float = TRUE,
+  font.size = "small",
+  float.env = "table",
+  table.placement = "p",
+  no.space = TRUE,
+  label = "tab:models"
+)
+```
+
+Veteran coefficient across the five model specifications with 95% confidence intervals. A negative value indicates veterans score lower on K6 than the comparison group. The coefficient shifts sign after demographic adjustment, then remains stable as clinical controls are added.
+
+```{r, echo=FALSE}
+trace_df <- data.frame(
+  model = factor(
+    c("(1) Unadjusted", "(2) + Demographics",
+      "(3) + MDE", "(4) + SUD", "(5) Full Model"),
+    levels = c("(1) Unadjusted", "(2) + Demographics",
+               "(3) + MDE", "(4) + SUD", "(5) Full Model")
+  ),
+  b  = c(vet_coef_1["b"],  vet_coef_2["b"],  vet_coef_3["b"],
+         vet_coef_4["b"],  vet_coef_5["b"]),
+  lo = c(vet_coef_1["lo"], vet_coef_2["lo"], vet_coef_3["lo"],
+         vet_coef_4["lo"], vet_coef_5["lo"]),
+  hi = c(vet_coef_1["hi"], vet_coef_2["hi"], vet_coef_3["hi"],
+         vet_coef_4["hi"], vet_coef_5["hi"])
+)
+
+ggplot(trace_df, aes(x = model, y = b)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#999999") +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.15,
+                color = color_vet, linewidth = 0.8) +
+  geom_point(color = color_vet, size = 3.0) +
+  geom_text(aes(label = round(b, 2)), hjust = -0.4, vjust = -0.4, size = 3.5,
+            color = "#333333") +
+  labs(x = NULL,
+       y = "Veteran Coefficient (K6 Score)",
+       title = "Veteran Coefficient Across Models",
+       subtitle = "95% CI based on standard errors") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9),
+        axis.text.x  = element_text(size = 9))
+```
+
+LINEAR CONDITIONAL EXPECTATION PREDICTIONS VS RESIDUALS PLOT
+
+tests linear relationship of X and Y
+
+```{r}
+# Extract predictions and residuals from the survey model
+resid_df <- data.frame(
+  fitted   = fitted(model_1),
+  residual = residuals(model_1)
+)
+
+ggplot(resid_df, aes(x = fitted, y = residual)) +
+  geom_point(alpha = 0.05, size = 0.5, color = color_nonvet) +
+  geom_smooth(method = "loess", se = FALSE,
+              color = "firebrick", linewidth = 0.9) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#666666") +
+  labs(x        = "Fitted Values",
+       y        = "Residuals",
+       title    = "Residuals vs. Fitted Values: Model 1",
+       subtitle = "Evaluating Linear Conditional Expectation (Basline Model)") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+```
+
+```{r}
+resid_df <- data.frame(
+  fitted   = fitted(model_2),
+  residual = residuals(model_2)
+)
+
+ggplot(resid_df, aes(x = fitted, y = residual)) +
+  geom_point(alpha = 0.05, size = 0.5, color = color_nonvet) +
+  geom_smooth(method = "loess", se = FALSE,
+              color = "firebrick", linewidth = 0.9) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#666666") +
+  labs(x        = "Fitted Values",
+       y        = "Residuals",
+       title    = "Residuals vs. Fitted Values: Model 2",
+       subtitle = "Evaluating Linear Conditional Expectation (Demographics Adjusted Model)") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+```
+
+```{r}
+resid_df <- data.frame(
+  fitted   = fitted(model_3),
+  residual = residuals(model_3)
+)
+
+ggplot(resid_df, aes(x = fitted, y = residual)) +
+  geom_point(alpha = 0.05, size = 0.5, color = color_nonvet) +
+  geom_smooth(method = "loess", se = FALSE,
+              color = "firebrick", linewidth = 0.9) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#666666") +
+  labs(x        = "Fitted Values",
+       y        = "Residuals",
+       title    = "Residuals vs. Fitted Values: Model 3",
+       subtitle = "Evaluating Linear Conditional Expectation (Adjusted Model + MDE)") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+```
+
+```{r}
+resid_df <- data.frame(
+  fitted   = fitted(model_4),
+  residual = residuals(model_4)
+)
+
+ggplot(resid_df, aes(x = fitted, y = residual)) +
+  geom_point(alpha = 0.05, size = 0.5, color = color_nonvet) +
+  geom_smooth(method = "loess", se = FALSE,
+              color = "firebrick", linewidth = 0.9) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#666666") +
+  labs(x        = "Fitted Values",
+       y        = "Residuals",
+       title    = "Residuals vs. Fitted Values: Model 4",
+       subtitle = "Evaluating Linear Conditional Expectation (Adjusted Model + MDE + SUD)") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+```
+
+```{r}
+resid_df <- data.frame(
+  fitted   = fitted(model_5),
+  residual = residuals(model_5)
+)
+
+ggplot(resid_df, aes(x = fitted, y = residual)) +
+  geom_point(alpha = 0.05, size = 0.5, color = color_nonvet) +
+  geom_smooth(method = "loess", se = FALSE,
+              color = "firebrick", linewidth = 0.9) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#666666") +
+  labs(x        = "Fitted Values",
+       y        = "Residuals",
+       title    = "Residuals vs. Fitted Values: Model 5",
+       subtitle = "Evaluating Linear Conditional Expectation (Adjusted Model + MDE + SUD + Trt)") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+```

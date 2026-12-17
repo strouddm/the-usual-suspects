@@ -1,0 +1,173 @@
+---
+title: "Data Preparation"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+# Cleaning
+
+## Loading Data
+
+Load the complete 2024 NSDUH dataset.
+
+```{r load-data}
+load("../data/raw/NSDUH_2024.Rdata")
+df <- NSDUH_2024
+```
+
+## The starting Size
+
+```{r}
+
+nrow(df)
+ncol(df)
+
+```
+
+
+## Select the Variables
+
+Select only the variables of interest for this project.
+
+```{r}
+library(dplyr)
+
+df <- df %>%
+    select(KSSLR6MAX, SERVICE, CATAG3, IRSEX, NEWRACE2, IREDUHIGHST2,
+    IRMARIT, IRWRKSTAT18, IRAMDEYR, IRPYUD5ALC, IRPYUD5MRJ,
+    IRPYUD5COC, IRPYUD5HER, IRPYUD5HAL, IRPYUD5INH, IRPYUD5MTH,
+    MHTRTPY2)
+```
+
+## Filter to Adults
+
+Drop rows where the value is NA.  The NSDUH doesn't ask people under 18 this question so there is no outcome variable.
+
+```{r}
+df <- df %>% filter(!is.na(KSSLR6MAX))
+```
+
+## Drop bad Veteran records
+
+Remove rows where the SERVICE code is 85, 97, 98, 99.  These are codes for bad data so we can't accurately classify these individuals.
+
+```{r}
+df <- df %>% filter(!SERVICE %in% c(85, 97, 98, 99))
+```
+
+## Check for Missing values
+
+Should expect all 0's to confirm
+
+```{r}
+sapply(df, function(x) sum(is.na(x)))
+```
+
+# Transformation
+
+## Recode Service
+
+Recode the SERVICE code into a binary value (1/0) with 1 being a Veteran.
+
+```{r}
+df <- df %>% 
+    mutate(veteran = if_else(SERVICE == 1, 1L, 0L))
+```
+
+## Recode Sex
+
+Recode the IRSEX code into a binary value (1/0) with 1 being Female.
+
+```{r}
+df <- df %>% 
+    mutate(female  = if_else(IRSEX == 2, 1L, 0L))
+```
+
+## Build Any Substance Variable
+
+The NSDUH codes different columns for whether a respondent had a substance use disorder (SUD) across 7 substances.  Each is coded either yes (1) or no (0).
+We build a single variable to answer whether or not this individual had SUD in the past year, yes (1) or no(0).
+
+```{r}
+sud_vars <- c("IRPYUD5ALC", "IRPYUD5MRJ", "IRPYUD5COC", "IRPYUD5HER",
+              "IRPYUD5HAL", "IRPYUD5INH", "IRPYUD5MTH")
+
+df <- df %>%
+  mutate(anySUD = as.integer(rowSums(across(all_of(sud_vars))) > 0))
+
+```
+
+## Drop Redundant columns
+
+We can now drop the original source columns after recoding SERVICE and IRSEX and creating anySUD.
+
+```{r}
+df <- df %>%
+  select(-SERVICE, -IRSEX,
+         -IRPYUD5ALC, -IRPYUD5MRJ, -IRPYUD5COC, -IRPYUD5HER,
+         -IRPYUD5HAL, -IRPYUD5INH, -IRPYUD5MTH)
+```
+
+
+## Convert Categorical variables to factors
+
+Several of the columns in our data are numerically coded categories.  Most of these are demographic details (race, marital status, age group, etc).
+We convert these to factors so R will treat them as categorical and automatically create dummy variables during regression.
+
+```{r}
+
+df <- df %>%
+  mutate(
+    CATAG3       = factor(CATAG3),
+    NEWRACE2     = factor(NEWRACE2),
+    IREDUHIGHST2 = factor(IREDUHIGHST2),
+    IRMARIT      = factor(IRMARIT),
+    IRWRKSTAT18  = factor(IRWRKSTAT18)
+  )
+
+```
+
+### Data Review
+
+Review the data as a sanity check.
+
+```{r}
+# Sample Size
+nrow(df)
+
+# Veteran Breakdown
+table(df$veteran)
+
+# Outcome distribution should expect values between 0 and 24
+summary(df$KSSLR6MAX)
+```
+
+### Save the cleaned dataset
+
+```{r}
+dir.create("../data/clean", showWarnings = FALSE, recursive = TRUE)
+saveRDS(df, "../data/clean/analysis.rds")
+```
+
+```{r}
+# User Friendly Table for Review
+knitr::kable(head(df, 10),
+            col.names = c("K6", "Age", "Race", "Edu", "Marit", "Work",
+                           "MDE", "Trt", "Vet", "Fem", "SUD"))
+
+# Column Legend
+# K6 — Kessler-6 psychological distress score (0–24, higher = more distress). Our outcome variable.
+# Age — Age category (2 = 18–25, 3 = 26–34, 4 = 35–49, 5 = 50+)
+# Race — Race/Hispanicity (1 = Non-Hispanic White, 2 = Non-Hispanic Black, 3 = Native American, 4 = Native Hawaiian/Pacific Islander, 5 = Asian, 6 = Multiracial, 7 = Hispanic)
+# Edu — Highest education completed (NSDUH's 11-level scale; higher = more education)
+# Marit — Marital status (1 = Married, 2 = Widowed, 3 = Divorced/Separated, 4 = Never married)
+# Work — Employment status (1 = Full-time, 2 = Part-time, 3 = Unemployed, 4 = Other/not in labor force)
+# MDE — Past-year major depressive episode (1 = Yes, 0 = No)
+# Trt — Received mental health treatment in past year (1 = Yes, 0 = No)
+# Vet — Veteran status (1 = ever served, 0 = never served)
+# Fem — Sex (1 = Female, 0 = Male)
+# SUD — Any past-year substance use disorder, composite of 7 DSM-5 categories (1 = Yes, 0 = No)
+
+
+```

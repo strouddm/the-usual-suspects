@@ -1,0 +1,658 @@
+---
+title: 'The Usual Suspects: Testing Whether Substance Use, Depression, and Treatment
+  Access Explain the Veteran Psychological Distress Gap'
+author: "Ken Isaka, Gabriel Brighty, David Stroud"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+    latex_engine: xelatex
+geometry: "top=0.4in, bottom=0.75in, left=0.85in, right=0.85in"
+fontsize: 11pt
+header-includes:
+- \usepackage{booktabs}
+- \usepackage{float}
+- \usepackage{rotating}
+- \floatplacement{figure}{H}
+- \floatplacement{table}{H}
+editor_options:
+  markdown:
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.pos = "H"
+)
+
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(sandwich)
+library(lmtest)
+library(stargazer)
+library(scales)
+library(survey)
+library(tinytex)
+```
+
+```{r load-data, echo=FALSE}
+# Load confirmation set — all modeling decisions were made on exploration set
+df_raw <- readRDS("../data/clean/nsduh_confirm.rds")
+
+# Column renaming for simplicity
+df <- df_raw %>% 
+  rename(
+    K6 = KSSLR6MAX,
+    Age = CATAG3,
+    Race = NEWRACE2,
+    Edu = IREDUHIGHST2,
+    Marit = IRMARIT,
+    Work = IRWRKSTAT18,
+    MDE = IRAMDEYR,
+    Trt = MHTRTPY2,
+    Demo_sf = ANALWT2_C,
+    Vestr_c = VESTR_C,
+    Verep = VEREP,
+    Vet = veteran,
+    Sex = female,
+    SUD = anySUD
+  )
+
+# Colors for graphs
+color_nonvet <- "#2166AC"
+color_vet <- "#D6604D"
+
+# Convenience objects
+n_total   <- nrow(df)
+n_vet     <- sum(df$Vet == 1)
+n_nonvet  <- sum(df$Vet == 0)
+
+wtd_mean <- function(x, w) sum(x * w, na.rm = TRUE) / sum(w, na.rm = TRUE)
+ 
+mean_k6_vet  <- wtd_mean(df$K6[df$Vet == 1],
+                    df$Demo_sf[df$Vet == 1])
+
+mean_k6_nonvet <- wtd_mean(df$K6[df$Vet == 0],
+                    df$Demo_sf[df$Vet == 0])
+
+pct_vet <- round((n_vet/n_total), 2) * 100
+
+pct_vet_male   <- mean(df$Sex[df$Vet == 1] == 0) * 100
+pct_nonvet_male   <- mean(df$Sex[df$Vet == 0] == 0) * 100
+
+pct_vet_50plus <- mean(df$Age[df$Vet == 1] == 5) * 100
+pct_nonvet_50plus <- mean(df$Age[df$Vet == 0] == 5) * 100
+```
+
+# Introduction
+
+Veterans die by suicide at 1.5 times the rate of the general population
+[1]. The standard explanation implicates substance use disorder (SUD),
+depression, and limited mental health treatment access, yet evidence
+suggests these factors differ little between veterans and non-veterans
+after demographic adjustment [2][3]. Therefore, we ask: *does the
+association between veteran status and psychological distress diminish
+after controlling for SUD, major depressive episodes (MDE), and
+treatment access?* We measure distress via the Kessler-6 (K6) scale, a
+validated continuous proxy for suicidal ideation risk [5][6]. If the
+veteran coefficient is stable across model specifications, the gap
+likely reflects military-specific experiences that national surveys do
+not nessecarily capture, with direct implications for VA resource
+allocation and veteran suicide prevention policy.
+
+# Data
+
+## Sampling Method
+
+The 2024 National Survey on Drug Use and Health (NSDUH), conducted
+annually by the Substance Abuse and Mental Health Services
+Administration (SAMHSA) since 1971 [4], is a cross-sectional survey of
+the civilian, non-institutionalized U.S. population aged 12+. Data are
+collected via in-person and web-based interviews using a stratified,
+multistage area probability sample with intentional oversampling of
+younger age groups. The unit of observation is the individual
+respondent. To properly account for this sampling methodology
+(specifically the stratification, clustering, and oversampling), the
+dataset provides structural variables. Our models incorporate the
+person-level sample weight (`ANALWT2`), the variance stratum (`VESTR`),
+and the variance replicate (`VEREP`) via a `svydesign` object to ensure
+the descriptive results accurately reflect the broader U.S. population.
+
+**Caveat:** NSDUH excludes active-duty military, institutionalized
+populations, and unsheltered homeless individuals — groups that may have
+distinct distress profiles, limiting generalizability to the full
+veteran population.
+
+## Data Wrangling
+
+From the raw 2024 NSDUH dataset, we removed 11,334 observations due to
+missing K6 scores (respondents under 18) and 25 with invalid or refused
+military service codes (85, 97, 98, 99). This yielded a final analytic
+sample of N = `r comma(n_total)`, of which `r comma(n_vet)`
+(`r pct_vet`%) are veterans.
+
+# Operationalization
+
+**Outcome (**$Y$): `KSSLR6MAX`, the Kessler-6 (K6) scale, a validated
+six-item measure of psychological distress scored 0-24 (higher = more
+distressed; \$\\geq\$13 indicates serious mental illness). THe K6 is
+continous and well-validated, providing more variance than the binary
+suicidal ideation variable in our orignal proposal. The K6 score is a
+screening instrument, not a clinical diagnostic tool.
+
+**Primary predictor (**$X$): Veteran status, a binary indicator for any
+prior U.S. military service (SERVICE = 1). This definition is
+intentionally broad across all eras and all service types. A narrower
+definition might reduce the `r comma(n_vet)` veteran observations
+further and introduce additional operationalization tradeoffs.
+
+**Demographic controls** are composed of age group, sex, race,
+education, marital status, and employment. These are necessary because
+veterans are demographically distinct, with `r round(pct_vet_male, 1)`%
+being male and `r round(pct_vet_50plus, 1)`% aged 50 or older, compared
+to `r round(pct_nonvet_male, 1)`% being male and
+`r round(pct_nonvet_50plus, 1)`% aged 50+ among non-veterans.
+
+**Risk factor controls** are three binary indicators added sequentially:
+(1) past-year major depressive episode (`IRAMDEYR`), (2) any past-year
+substance use disorder (`anySUD`; composite across 7 DSM-5 substances),
+and (3) a mental health treatment anytime in the past year (`MHTRTPY2`).
+All three have clean 0/1 distributions in the final sample with no
+missing values in the final sample.
+
+# Data Visualization
+
+```{r include=FALSE}
+
+df_veteran <- df %>% mutate(Vet = case_when(
+  Vet == 0 ~ "Non-Veteran",
+  Vet == 1 ~ "Veteran")) 
+
+# Recode age categories (Age: 2=18-25, 3=26-34, 4=35-49, 5=50+)
+df_age <- df_veteran %>% mutate(age_grp = case_when(
+  Age == 2 ~ "18-25",
+  Age == 3 ~ "26-34",
+  Age == 4 ~ "35-49",
+  Age == 5 ~ "50+",
+  TRUE ~ "Other"
+))
+
+# Sex: female (0=male,1=female)
+df_sex <- df_age %>% mutate(sex_label = ifelse(Sex == 1, "Female", "Male"))
+
+# Education (Edu): 8=High school, 9=Some college, 10=Associate, 11=College+
+df_edu <- df_sex %>% mutate(edu_label = case_when(
+  Edu %in% c(1,2,3,4,5,6,7) ~ "Less than HS",
+  Edu == 8 ~ "High school",
+  Edu == 9 ~ "Some college",
+  Edu == 10 ~ "Associate",
+  Edu == 11 ~ "Bachelor+",
+  TRUE ~ "Other"
+))
+
+df_marit <- df_edu %>% mutate(
+  marit_label = case_when(
+    Marit == 1 ~ "Married",
+    Marit == 2 ~ "Widowed",
+    Marit == 3 ~ "Divorced/Separated",
+    Marit == 4 ~ "Never married",
+    TRUE ~ "Other"
+  ))
+
+
+df_work <- df_marit %>% mutate(
+  work_label = case_when(
+    Work == 1 ~ "Employed full-time",
+    Work == 2 ~ "Employed part-time",
+    Work == 3 ~ "Unemployed",
+    Work == 4 ~ "Not in labor force",
+    TRUE ~ "Other"
+  ))
+
+df_summary <- df_work %>%
+  group_by(age_grp, Vet) %>%
+  summarise(mean_k6 = mean(K6, na.rm = TRUE),
+            n = n(),
+            .groups = "drop")
+```
+
+```{r fig-main, fig.height=5.5, fig.width=10, fig.cap="Left: K6 score distributions by veteran status. Dashed lines mark weighted sample means. Right: Mean K6 by age group and veteran status."}
+
+# K6 score distributions by veteran status
+k6_status_hist <- ggplot(df_veteran, aes(x = K6, fill = Vet, color = Vet)) +
+  geom_histogram(aes(y = after_stat(density)),
+                 binwidth = 1, position = "identity",
+                 alpha = 0.6, linewidth = 0.3) +
+  geom_vline(xintercept = mean_k6_nonvet, color = color_nonvet,
+             linetype = "longdash", linewidth = 0.5) +
+  geom_vline(xintercept = mean_k6_vet,  color = color_vet,
+             linetype = "longdash", linewidth = 0.5) +
+  scale_fill_manual(
+    labels = function(x) {
+      counts <- table(df_veteran$Vet)
+      paste0(x, " (n = ", counts[x], ")")
+    },                                        
+    values = c(color_nonvet, color_vet),
+    name = NULL
+  ) +
+  scale_color_manual(
+    labels = function(x) {                      
+      counts <- table(df_veteran$Vet)
+      paste0(x, " (n = ", counts[x], ")")
+    },
+    values = c(color_nonvet, color_vet),
+    name = NULL
+  ) +
+  scale_x_continuous(breaks = seq(0, 24, by = 2)) +
+  labs(
+    title = "K6 Distribution by Veteran Status",
+    subtitle = paste0("Weighted Means: Veterans = ", round(mean_k6_vet, 2), 
+                      ", Non-Veterans = ", round(mean_k6_nonvet, 2)),
+    x = "K6 Score", y = "Population Fraction"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 16),
+        plot.subtitle = element_text(color = "grey30", size = 11),
+        axis.title = element_text(size = 12, face = "bold"),
+        axis.text = element_text(size = 11),
+        legend.text = element_text(size = 11))
+
+# Mean K6 by age and veteran status
+mean_k6_age <- ggplot(df_summary,
+             aes(x = age_grp, y = mean_k6, fill = Vet)) +
+  geom_col(position = position_dodge(0.7), width = 0.6, alpha = 0.85) +
+  geom_text(data = filter(df_summary, Vet == "Veteran"),
+            aes(label = paste0("n=", n)),
+            position = position_dodge(0.6),
+            vjust = -0.3,
+            hjust = 0,
+            color = color_vet, size = 3) +
+  geom_text(data = filter(df_summary, Vet == "Non-Veteran"),
+            aes(label = paste0("n=", n)),
+            position = position_dodge(0.6),
+            vjust = -0.3,
+            hjust = 1,
+            color = color_nonvet, size = 3) +
+  scale_fill_manual(values = c("Veteran" = color_vet, "Non-Veteran" = color_nonvet),
+                    name = NULL) +
+  coord_cartesian(ylim = c(0, 10)) +
+  labs(
+    title = "Mean K6 by Age and Veteran Status",
+    subtitle = "Veteran distress advantage nearly disappears within age groups",
+    x = "Age Group", y = "Mean K6 Score", 
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 16),
+        plot.subtitle = element_text(color = "grey30", size = 11),
+        axis.title = element_text(size = 12, face = "bold"),
+        axis.text = element_text(size = 11),
+        legend.text = element_text(size = 11))
+
+k6_status_hist + mean_k6_age
+```
+
+As **Figure 1** shows, veterans report *lower* distress than
+non-veterans (weighted means of `r round(mean_k6_vet, 2)` vs.
+`r round(mean_k6_nonvet, 2)`. However, this seems to be explained by age
+composition, with veterans clustering more in the 50+ group, the
+lowest-distress group regardless of service history. This motivates
+including demographic controls in subsequent regression models.
+
+# Model Specifications
+
+```{r fit-models}
+df_model <- df_work %>% 
+  mutate(
+    Vet = factor(Vet, levels = c("Non-Veteran", "Veteran")),
+    Age = relevel(factor(Age), ref = "2"),
+    Race = relevel(factor(Race), ref = "1"),
+    Edu = relevel(factor(Edu), ref = "8"),
+    Marit = relevel(factor(Marit), ref = "1"),
+    Work = relevel(factor(Work), ref = "1"))
+
+# Survey design
+nsduh_design <- svydesign(
+  ids = ~Verep,
+  strata = ~Vestr_c,
+  weights = ~Demo_sf,
+  data = df_model,
+  nest = TRUE
+)
+
+# Model 1: Veteran only
+model_1 <- svyglm(K6 ~ Vet,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 2: Veteran + demographics
+model_2 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 3: Veteran + demographics + MDE
+model_3 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work + MDE,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 4: Veteran + demographics + MDE + SUD
+model_4 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work + MDE + SUD,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Model 5: Veteran + demographics + MDE + SUD + Trt (Fully Adjusted Model)
+model_5 <- svyglm(K6 ~ Vet + Sex + Age + Race + Edu + Marit + Work + MDE + SUD + Trt,
+                  design = nsduh_design,
+                  family = gaussian())
+
+# Extract robust standard errors for stargazer
+se <- function(m) sqrt(diag(vcov(m)))
+
+se1 <- se(model_1)
+se2 <- se(model_2)
+se3 <- se(model_3)
+se4 <- se(model_4)
+se5 <- se(model_5)
+
+# Pull veteran coefficient and robust 95% CI from each model
+vet_coef <- function(m) {
+  b  <- coef(m)["VetVeteran"]
+  s  <- sqrt(vcov(m)["VetVeteran", "VetVeteran"])
+  ci <- b + c(-1, 1) * 1.96 * s
+  p  <- 2 * pnorm(-abs(b / s))
+  c(b = unname(b), lo = ci[1], hi = ci[2], p = p)
+}
+
+vet_coef_1 <- vet_coef(model_1)
+vet_coef_2 <- vet_coef(model_2)
+vet_coef_3 <- vet_coef(model_3)
+vet_coef_4 <- vet_coef(model_4)
+vet_coef_5 <- vet_coef(model_5)
+```
+
+We fit five survey-weighted models using `svyglm`, each adding a layer
+of controls to trace how the veteran coefficient evolves. Design-based
+standard errors account for the NSDUH's stratified cluster sample
+throughout.
+
+**Model 1** regresses K6 on veteran status alone, establishing the raw,
+unadjusted association. **Model 2** adds the full demographic controls
+(sex,age, race, education, marital status, employment), which are
+necessary to make the veteran comparison meaningful. **Models 3** and
+**4** add past-year MDE and any SUD respectively. **Model 5** adds
+past-year mental health treatment, completing the three-factor theory.
+Because distressed individuals are more likely to seek treatment, the
+treatment coefficient is expected to be positive due to selection, not
+because treatment causes distress.
+
+```{r coef-trace-plot, include=FALSE, fig.height=3.2, fig.width=6.5, fig.cap="Veteran coefficient across the five model specifications with 95\\% confidence intervals. A negative value indicates veterans score lower on K6 than the comparison group. The coefficient shifts sign after demographic adjustment, then remains stable as clinical controls are added."}
+
+trace_df <- data.frame(
+  model = factor(
+    c("(1) Unadjusted", "(2) + Demographics",
+      "(3) + MDE", "(4) + SUD", "(5) Full Model"),
+    levels = c("(1) Unadjusted", "(2) + Demographics",
+               "(3) + MDE", "(4) + SUD", "(5) Full Model")
+  ),
+  b  = c(vet_coef_1["b"],  vet_coef_2["b"],  vet_coef_3["b"],
+         vet_coef_4["b"],  vet_coef_5["b"]),
+  lo = c(vet_coef_1["lo"], vet_coef_2["lo"], vet_coef_3["lo"],
+         vet_coef_4["lo"], vet_coef_5["lo"]),
+  hi = c(vet_coef_1["hi"], vet_coef_2["hi"], vet_coef_3["hi"],
+         vet_coef_4["hi"], vet_coef_5["hi"])
+)
+
+ggplot(trace_df, aes(x = model, y = b)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#999999") +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.15,
+                color = color_vet, linewidth = 0.8) +
+  geom_point(color = color_vet, size = 3.0) +
+  geom_text(aes(label = round(b, 2)), hjust = -0.4, vjust = -0.4, size = 3.5,
+            color = "#333333") +
+  labs(x = NULL,
+       y = "Veteran Coefficient (K6 Score)",
+       title = "Veteran Coefficient Across Models",
+       subtitle = "95% CI based on standard errors") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9),
+        axis.text.x  = element_text(size = 9))
+```
+
+# Regression Assumptions
+
+**Linear conditional expectation.** K6 is bounded (0–24) and
+right-skewed, with 22% scoring exactly 0. OLS requires linearity in the
+conditional mean, not a normal outcome. The residuals-vs-predicted plot
+in Appendix C shows no systematic curvature, supporting this assumption,
+though the floor creates a risk of sub-zero predictions for low-distress
+profiles.
+
+**Random sampling.** NSDUH uses a stratified cluster sample. Our
+`svydesign` object incorporates person-level weights (`ANALWT2_C`),
+strata (`VESTR_C`), and cluster IDs (`VEREP`), fully accounting for the
+complex sample design in both point estimates and standard errors.
+
+**No perfect multicollinearity.** All five models converge without
+singularity. The expected correlation between MDE, SUD, and treatment is
+expected but not extreme.
+
+**Zero conditional mean.** This is the most critical and least
+verifiable assumption. There are plausible omitted variables: PTSD
+severity, combat exposure, and physical disability are all associated
+with both veteran status and distress but are abscent in the NSDUH
+public use file. Therefore, our veteran coefficient is best interpreted
+as a descriptive conditional association and not a causal effect.
+
+**Homoskedasticity.** The bounded, skewed K6 guarantees heteroskedastic
+residuals. We address this directly by using design-based standard
+errors that are consistent under heteroskedasticity of unknown form.
+
+# Results
+
+```{r results-inline}
+# Pull key numbers for inline reporting
+# Coefficient name is "VetVeteran" — R's convention for factor contrasts
+b_m1 <- round(coef(model_1)["VetVeteran"], 3)
+b_m2 <- round(coef(model_2)["VetVeteran"], 3)
+b_m3 <- round(coef(model_3)["VetVeteran"], 3)
+b_m4 <- round(coef(model_4)["VetVeteran"], 3)
+b_m5 <- round(coef(model_5)["VetVeteran"], 3)
+
+# p-values from design-based vcov
+p_m1 <- round(vet_coef_1["p"], 3)
+p_m2 <- round(vet_coef_2["p"], 3)
+p_m3 <- round(vet_coef_3["p"], 3)
+p_m4 <- round(vet_coef_4["p"], 3)
+p_m5 <- round(vet_coef_5["p"], 3)
+
+b_mde <- round(coef(model_5)["MDE"],  3)
+b_sud <- round(coef(model_5)["SUD"],  3)
+b_trt <- round(coef(model_5)["Trt"],  3)
+b_sex <- round(coef(model_5)["Sex"],  3)
+```
+
+**Model 1** finds a raw association of `r b_m1` K6 points lower than
+non-veterans, reflecting the age-and-sex composition effect seen in
+**Figure 1** but is not meaningful on its own.
+
+**Model 2** is the pivotal specification. After demographic adjustments
+are added, the veteran coefficient reverses signs to `r b_m2` ( $p =$
+`r p_m2`). Therefore, within comparable demographic groups, veterans
+exhibit *higher* psychological distress than non-veterans. The raw
+advantage was entirely an artifact of veterans being older and more
+male.
+
+**Models 3-5** add MDE, SUD, and treatment sequentially. The veteran
+coefficient changes to `r b_m3` in **Model 3**, `r b_m4` in **Model 4**,
+`r b_m5` in the full **Model 5** ( $p =$ `r p_m5`). The veteran
+coefficient moves only modestly across these models, suggesting that
+past-year major depressive episodes, substance use disorder, and
+treatment access account for relatively little of the residual veteran
+distress gap.
+
+The instance of a past-year major depressive episode is associated with
+`r b_mde` additional K6 points, by far the largest effect in the model.
+Any substance use disorder adds `r b_sud` points, and mental health
+treatment is associated with `r b_trt` additional points, reflecting the
+selection of higher-distress individuals into care.
+
+The stability of the veteran coefficient across Models 2-5 is the
+central finding. The "usual suspects" do not explain the gap. This
+points toward military-specific experiences, such as combat exposure,
+traumatic brain injury, MST, etc. that national surveys do not capture,
+and which should be the focus of future targeted research.
+
+```{r regression table, results='asis'}
+stargazer(
+  model_1, model_2, model_3, model_4, model_5,
+  se = list(se1, se2, se3, se4, se5),
+  type = "latex",
+  header = FALSE,
+  title = "Regression Results for K6 Psychological Distress",
+  dep.var.labels = "K6 Distress Score (0–24)",
+  column.labels  = c("Unadj.",
+                     "(1) + Demog.",
+                     "(2) + MDE",
+                     "(3) + SUD",
+                     "(4) + Full Model"),
+  omit = c("Race", "Edu"),
+  omit.labels  = c("Race fixed effects", "Education fixed effects"),
+  covariate.labels = c("Veteran", "Female",
+                "Age 26-34", "Age 35-49", "Age 50+",
+                "Widowed", "Divorced/Sep.", "Never married",
+                "Part-time employed", "Unemployed", "Not in labor force",
+                "Major Depressive Episode",
+                "Any Substance Use Disorder",
+                "Mental Health Treatment",
+                "Constant"),
+  omit.stat = c("f", "ser"),
+  add.lines = list(
+    c("Demographic controls", "No",  "Yes", "Yes", "Yes", "Yes"),
+    c("MDE control", "No",  "No", "Yes", "Yes", "Yes"),
+    c("SUD control", "No",  "No", "No", "Yes", "Yes"),
+    c("Treatment control", "No",  "No", "No", "No", "Yes")),
+  float = TRUE,
+  notes.append = FALSE,
+  font.size = "small",
+  table.placement = "p",
+  no.space = TRUE,
+  label = "tab:models"
+)
+```
+
+\newpage
+
+# Appendix
+
+## Data Source
+
+2024 NSDUH Public Use File:
+<https://www.samhsa.gov/data/data-we-collect/nsduh-national-survey-drug-use-and-health/datafiles>
+
+All notebooks, data, reports, etc. can be found in GitHub:
+<https://github.com/strouddm/w203-final-project>
+
+Data preparation was performed in a separate `01_data_preparation.Rmd`
+file. The full sample was split 30/70 into exploration and confirmation
+sets using `set.seed(2026)` prior to any modeling decisions.
+
+## Model Specifications Tried
+
+1.  **Veteran only (Model 1):** Baseline. Raw association is negative
+    due to age composition. it is uninterpretable without controls.
+2.  **+ Full demographics (Model 2):** Coefficient reverses sign.
+    Demographics are essential for the minimum credible specification.
+3.  **+ MDE only (Model 3):** MDE has an enormous marginal contribution
+    (≈ +9 K6 points) but barely moves the veteran coefficient from M2.
+4.  **+ SUD only (Model 4):** SUD adds predictive power but similarly
+    leaves the veteran coefficient unchanged.
+5.  **+ Treatment (Model 5):** Treatment access shows expected positive
+    selection effect. Veteran coefficient remains stable.
+6.  **log(K6+1) transform:** Reduced interpretability without
+    meaningfully improving residual patterns; discarded.
+7.  **Veteran × female interaction:** Coefficient was small and
+    non-significant; excluded to preserve parsimony.
+
+## Residuals vs. Predicted Values
+
+```{r resid-plot, fig.height=3.5, fig.width=6.0, fig.cap="Residuals vs. predicted values for Model 5 (full model). The horizontal band structure reflects the bounded, discrete nature of K6. No strong systematic curvature is present, supporting the linearity assumption. Heteroskedasticity is visible, with variance largest at mid-range fitted values due to outcome bounds. This is consistent with the use of standard errors."}
+
+# Extract predictions and residuals from the survey model
+df_model <- df_model %>%
+  mutate(
+    model_5_predictions = predict(model_5, type = "response"),
+    model_5_residuals = residuals(model_5, type = "response")
+  )
+
+ggplot(df_model, aes(x = model_5_predictions, y = model_5_residuals)) +
+  geom_point(alpha = 0.2, color = "blue") +  
+  geom_hline(yintercept = 0, color = "black", linetype = "dashed", linewidth = 1) +
+  stat_smooth(method = "loess", se = FALSE, color = "red", linewidth = 1) +
+  labs(
+    title = "Residuals vs. Predicted Values: Model 5",
+    subtitle = "Evaluating Linear Conditional Expectation (Adjusted Survey Model)",
+    x = "Predicted K6 Distress Score",
+    y = "Residuals"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+```
+
+## Q-Q Plot and Histogram of Model Residuals
+
+```{r fig, fig.height=5.5, fig.width=10, fig.cap="Residual diagnostics for the fully adjusted model. Left: Q–Q plot shows approximate linearity with tail deviations, indicating non-normality driven by bounded K6 scores. Right: Histogram reveals right-skew and a long positive tail, consistent with floor effects and heteroskedasticity."}
+# Q-Q Plot using the residuals from model_5
+Q_Q <- ggplot(df_model, aes(sample = model_5_residuals)) +
+  stat_qq(shape = 1, color = "black", alpha = 0.5) + 
+  stat_qq_line(color = "blue", linewidth = 1) +   
+  labs(
+    title = "Normal Q-Q Plot",
+    subtitle = "Evaluating Normality of Errors for the Fully Adjusted Model",
+    x = "Theoretical Quantiles",
+    y = "Sample Quantiles"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+
+# Histogram of Model Residuals
+resid_hist <- ggplot(df_model, aes(x = model_5_residuals)) +
+  geom_histogram(binwidth = 1, fill = "lightblue", color = "black") +
+  labs(
+    title = "Histogram of Model Residuals",
+    subtitle = "Right-skew caused by the 0-24 K6 boundaries",
+    x = "Model Residuals",
+    y = "Frequency"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(plot.title    = element_text(face = "bold"),
+        plot.subtitle = element_text(color = "grey30", size = 9))
+
+Q_Q + resid_hist
+```
+
+\newpage
+
+## Table of Variables
+
+| Variable | Type | Definition | Source Column |
+|------------------|------------------|------------------|------------------|
+| K6 | Continuous | Kessler-6 worst past-year psychological distress score (0-24) | KSSLR6MAX |
+| Veteran | Binary | Ever served in the Armed Forces | SERVICE |
+| Age | Categorical | Age category: 18–25, 26–34, 35–49, 50+ | CATAG3 |
+| Sex | Binary | 1 = Female, 0 = Male | IRSEX |
+| Race | Categorical (7 Levels) | Race/Hispanicity | NEWRACE2 |
+| Education | Categorical | Highest education level completed (11 levels) | IREDUHIGHST2 |
+| Marital Status | Categorical | Married, Widowed, Divorced/Separated, Never Married | IRMARIT |
+| Work Status | Categorical | Full-time, Part-time, Unemployed, Other | IRWRKSTAT18 |
+| MDE | Binary | Past year major depressive episodes | IRAMDEYR |
+| Treatment | Binary | Received mental health treatment in the past year | MHTRTPY2 |
+| Any SUD | Binary | Any past year substance use disorder | Derived |
