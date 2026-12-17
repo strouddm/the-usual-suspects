@@ -84,4 +84,4 @@ Data files are not stored in this repo.
 
 ---
 
-*This README was created in partnership with AI.*
+*This README was drafted with AI assistance from my original notebook, presentation and analysis.*
