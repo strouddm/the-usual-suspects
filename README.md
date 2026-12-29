@@ -2,9 +2,6 @@
 
 **Testing whether substance use, depression, and treatment access explain the veteran psychological distress gap**
 
-UC Berkeley MIDS · DATASCI 203: Statistics for Data Science · Spring 2026
-Team: Ken Isaka, Gabriel Brighty, David Stroud
-
 📄 **[Read the final report (PDF)](reports/final_report.pdf)**
 
 ---
@@ -83,5 +80,9 @@ Data files are not stored in this repo.
 ```
 
 ---
+
+## Team
+
+Ken Isaka, Gabriel Brighty, and David Stroud. This began as a graduate course project in spring 2026.
 
 *This README was drafted with AI assistance from my original notebook, presentation and analysis.*

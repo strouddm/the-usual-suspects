@@ -557,7 +557,7 @@ stargazer(
 <https://www.samhsa.gov/data/data-we-collect/nsduh-national-survey-drug-use-and-health/datafiles>
 
 All notebooks, data, reports, etc. can be found in GitHub:
-<https://github.com/strouddm/w203-final-project>
+<https://github.com/strouddm/the-usual-suspects>
 
 Data preparation was performed in a separate `01_data_preparation.Rmd`
 file. The full sample was split 30/70 into exploration and confirmation
